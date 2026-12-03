@@ -1301,7 +1301,11 @@ ul.list{max-height:min(62vh,540px);overflow-y:auto;overscroll-behavior:contain}
     var cmd = (NAS.cfg && NAS.cfg.webCmd) || "ssh -o BatchMode=yes -o ConnectTimeout=6 pi nas-web-url";
     window.jin.run(cmd, {timeout: 20}).then(function(r){
       var m = NAS_URL_RE.exec(String(r.stdout||""));
-      if(!m){ NAS.webMsg = "파이에 닿지 않았어요. 집 밖이면 Tailscale을 켜고 다시 눌러 주세요."; return; }
+      if(!m){   // 종료코드 0 = 파이엔 닿았는데 주소가 안 나옴(터널 문제), 그 밖(ssh 255·시간 초과) = 못 닿음
+        NAS.webMsg = r.code===0 ? "파이엔 닿았지만 터널 주소를 못 찾았어요. 파이의 nas-tunnel 서비스를 확인해 주세요."
+                                : "파이에 닿지 않았어요. 집 밖이면 Tailscale을 켜고 다시 눌러 주세요.";
+        return;
+      }
       NAS.cfg.web = m[0];
       return window.jin.writeFile("nas.json", JSON.stringify(NAS.cfg, null, 2)+"\n").then(nasWebCheck).then(function(){
         NAS.webMsg = NAS.web && NAS.web.up ? "새 주소로 바꿨어요." : "새 주소를 저장했지만 아직 응답이 없어요. 잠시 뒤 다시 눌러 주세요.";
