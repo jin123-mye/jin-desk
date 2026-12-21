@@ -1,7 +1,8 @@
 // 메일 → 캘린더 자동 추가 (규칙 기반, 무료·메일 내용이 밖으로 나가지 않음)
 // 10분마다 새 메일(광고·프로모션·소셜 제외)을 읽어 아래 규칙에 맞으면 기본 캘린더에 일정을 넣고 알림을 띄운다.
 //  1) 구글 캘린더 "일정 추가" 링크(action=TEMPLATE) — 행사·예매 확인 메일에 흔함 → 제목·시간·장소 그대로
-//  2) 캘린더 초대 파일(.ics / text/calendar) → DTSTART·DTEND·SUMMARY·LOCATION
+//  2) 캘린더 초대 파일(.ics / text/calendar) → DTSTART·DTEND·SUMMARY·LOCATION. 본문에 든 것과 첨부 파일(.ics·application/ics)로 온 것 모두.
+//     첨부는 Gmail API가 attachmentId만 주므로 runOnce가 따로 받아 넘긴다. 같은 UID 일정이 캘린더에 있으면 건너뛴다(ICSParse.swift)
 //  3) "다음 결제일 : 2026년 10월 03일" → 종일 "<보낸 곳> 결제일"
 //  4) "평가판 종료: 10월 6일", "무료 체험 … 종료 … 10월 6일" → 종일 "<보낸 곳> 무료 체험 종료"
 //  5) "2026. 9. 20.에 자동으로 갱신" → 종일 "<보낸 곳> 자동 갱신"
@@ -23,6 +24,7 @@ struct CalCandidate {
     var allDay: Bool
     var location: String?
     var rule: String
+    var uid: String? = nil   // .ics의 UID (중복 확인용)
 }
 
 final class MailCalendar {
@@ -84,7 +86,8 @@ final class MailCalendar {
                 }
                 for id in ids.reversed() {   // 오래된 것부터
                     let msg = try await Google.shared.request(URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages/\(id)?format=full")!) as? [String: Any] ?? [:]
-                    let cands = extract(msg)
+                    let attICS = await icsAttachments(msg, id: id)
+                    let cands = extract(msg, extraICS: attICS)
                     for c in cands {
                         if !dryRun && !failCooldown(c, &state) { continue }
                         let line = "\(c.rule) | \(c.title) | \(c.allDay ? day(c.start) : "\(day(c.start)) \(hm(c.start))–\(hm(c.end))")\(c.location.map { " | \($0)" } ?? "") | 메일 \(id)"
@@ -163,7 +166,7 @@ final class MailCalendar {
     }
 
     // ---- 규칙 ----
-    func extract(_ msg: [String: Any]) -> [CalCandidate] {
+    func extract(_ msg: [String: Any], extraICS: [String] = []) -> [CalCandidate] {
         let labels = msg["labelIds"] as? [String] ?? []
         if labels.contains("CATEGORY_PROMOTIONS") || labels.contains("CATEGORY_SOCIAL") || labels.contains("SPAM") { return [] }
         let payload = msg["payload"] as? [String: Any] ?? [:]
@@ -193,8 +196,15 @@ final class MailCalendar {
         }
         if !out.isEmpty { return dedup(out) }
 
-        // 2) .ics
-        if !ics.isEmpty, let c = parseICS(ics, fallback: subject) { return dedup([c]) }
+        // 2) .ics (본문 → 첨부 순. 구글 초대 메일은 둘 다 들어 있는 일이 많아 UID로 한 번만)
+        var seenUID = Set<String>()
+        for (src, rule) in [(ics, "초대파일")] + extraICS.map({ ($0, "첨부초대") }) where !src.isEmpty {
+            for e in ICSParse.events(src, fallback: cleanSubject(subject), local: kst) {
+                if let u = e.uid, !seenUID.insert(u + "|\(e.start.timeIntervalSince1970)").inserted { continue }
+                out.append(CalCandidate(title: e.title, start: e.start, end: e.end, allDay: e.allDay, location: e.location, rule: rule, uid: e.uid))
+            }
+        }
+        if !out.isEmpty { return dedup(out) }
 
         out += paymentRules(subject: subject, sender: sender, text: text, mailDate: mailDate)
         if !out.isEmpty { return dedup(out) }
@@ -287,6 +297,16 @@ final class MailCalendar {
 
     // ---- 캘린더 쓰기 ----
     private func exists(_ c: CalCandidate) async throws -> Bool {
+        if let uid = c.uid {
+            // 구글이 초대를 받아 스스로 넣은 일정(iCalUID)이나 예전에 이 앱이 넣은 일정(jindeskICalUID)이 있으면 중복
+            let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+            let enc = { (v: String) in v.addingPercentEncoding(withAllowedCharacters: safe) ?? v }
+            for q in ["iCalUID=\(enc(uid))", "privateExtendedProperty=\(enc("jindeskICalUID=" + String(uid.prefix(900))))"] {
+                guard let url = URL(string: "https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=5&\(q)") else { continue }
+                let j = try await Google.shared.request(url) as? [String: Any] ?? [:]
+                if !(j["items"] as? [[String: Any]] ?? []).isEmpty { return true }
+            }
+        }
         var u = URLComponents(string: "https://www.googleapis.com/calendar/v3/calendars/primary/events")!
         let s = Calendar.current.startOfDay(for: c.start)
         u.queryItems = [.init(name: "timeMin", value: iso(s)), .init(name: "timeMax", value: iso(s.addingTimeInterval(86400 * (c.allDay ? 1 : 1)))),
@@ -307,7 +327,7 @@ final class MailCalendar {
         var body: [String: Any] = [
             "summary": c.title,
             "description": "진의 데스크 자동 추가 (규칙: \(c.rule))\n원본 메일: \(link)",
-            "extendedProperties": ["private": ["jindeskMsg": messageId]],
+            "extendedProperties": ["private": c.uid.map { ["jindeskMsg": messageId, "jindeskICalUID": String($0.prefix(900))] } ?? ["jindeskMsg": messageId]],
             "reminders": ["useDefault": false, "overrides": [["method": "popup", "minutes": c.allDay ? 900 : 60]]],
         ]
         if c.allDay {
@@ -333,6 +353,28 @@ final class MailCalendar {
             if mime == "text/html" { html += s } else if mime == "text/plain" { plain += s } else if mime == "text/calendar" { ics += s }
         }
         for c in p["parts"] as? [[String: Any]] ?? [] { collectParts(c, &html, &plain, &ics) }
+    }
+    /// 첨부로 온 초대 파일(.ics·.ical, text/calendar, application/ics)을 받아 글자로 돌려준다. 200KB 넘는 것은 건너뛴다
+    private func icsAttachments(_ msg: [String: Any], id: String) async -> [String] {
+        var refs: [String] = []
+        func walk(_ p: [String: Any]) {
+            let mime = (p["mimeType"] as? String ?? "").lowercased()
+            let name = (p["filename"] as? String ?? "").lowercased()
+            let body = p["body"] as? [String: Any] ?? [:]
+            if let att = body["attachmentId"] as? String, (body["size"] as? Int ?? 0) <= 200_000,
+               mime == "text/calendar" || mime == "application/ics" || name.hasSuffix(".ics") || name.hasSuffix(".ical") {
+                refs.append(att)
+            }
+            for c in p["parts"] as? [[String: Any]] ?? [] { walk(c) }
+        }
+        walk(msg["payload"] as? [String: Any] ?? [:])
+        var out: [String] = []
+        for att in refs.prefix(3) {
+            guard let j = try? await Google.shared.request(URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages/\(id)/attachments/\(att)")!) as? [String: Any],
+                  let data = j["data"] as? String, let d = b64url(data) else { log("첨부 초대 파일 받기 실패 메일 \(id)"); continue }
+            out.append(String(decoding: d, as: UTF8.self))
+        }
+        return out
     }
     private func b64url(_ s: String) -> Data? {
         var t = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
@@ -370,18 +412,6 @@ final class MailCalendar {
         if s.hasSuffix("Z") { f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"; f.timeZone = TimeZone(identifier: "UTC"); return f.date(from: s).map { ($0, false) } }
         f.dateFormat = "yyyyMMdd'T'HHmmss"; f.timeZone = kst; return f.date(from: s).map { ($0, false) }
     }
-    private func parseICS(_ ics: String, fallback: String) -> CalCandidate? {
-        let t = ics.replacingOccurrences(of: "\r\n[ \t]", with: "", options: .regularExpression)
-        func field(_ k: String) -> String? {
-            guard let r = t.range(of: "(?m)^\(k)(;[^:\\n]*)?:([^\\r\\n]*)", options: .regularExpression) else { return nil }
-            return String(t[r]).components(separatedBy: ":").dropFirst().joined(separator: ":")
-        }
-        guard let ds = field("DTSTART"), let (st, allDay) = parseCalDate(ds.trimmingCharacters(in: .whitespaces)) else { return nil }
-        let en = field("DTEND").flatMap { parseCalDate($0.trimmingCharacters(in: .whitespaces))?.0 } ?? st.addingTimeInterval(allDay ? 86400 : 3600)
-        let title = field("SUMMARY")?.replacingOccurrences(of: "\\,", with: ",") ?? fallback
-        return CalCandidate(title: title, start: st, end: en, allDay: allDay, location: field("LOCATION")?.replacingOccurrences(of: "\\,", with: ","), rule: "초대파일")
-    }
-
     // 날짜 찾기: 2026년 10월 3일 / 2026. 10. 3. / 2026-10-03 / 2026.10.03 / 10월 3일 / 10.03(토) / 10/3
     private let datePats = [
         "(20\\d{2})\\s*년\\s*(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일",
