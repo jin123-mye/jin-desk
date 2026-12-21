@@ -21,7 +21,7 @@ echo "서명: $SIGN"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/ko.lproj"
 printf '"CFBundleDisplayName" = "진의 데스크";\n"CFBundleName" = "진의 데스크";\n' > "$APP/Contents/Resources/ko.lproj/InfoPlist.strings"   # Finder에도 한글 이름
 cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # 아이콘 원본: icon.swift (다시 그리는 법은 CLAUDE.md 10.7)
-swiftc -O main.swift Bridge.swift Google.swift Feed.swift MailCalendar.swift Daum.swift DaumParse.swift -o "$BIN" -framework Cocoa -framework WebKit -framework Carbon -framework WidgetKit
+swiftc -O main.swift Bridge.swift Google.swift Feed.swift MailCalendar.swift ICSParse.swift Daum.swift DaumParse.swift -o "$BIN" -framework Cocoa -framework WebKit -framework Carbon -framework WidgetKit
 
 # WidgetKit 위젯 확장: 앱 안 PlugIns/JinDeskWidget.appex (샌드박스 + 요약 파일 폴더 읽기 전용 예외)
 WX="$APP/Contents/PlugIns/JinDeskWidget.appex"

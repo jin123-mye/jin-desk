@@ -114,7 +114,10 @@ BIN="$HOME/Applications/JinDesk.app/Contents/MacOS/JinDesk"
 "$BIN" --page jin-desk.html --eval 'return document.getElementById("statusText").textContent' 5   # 페이지 JS 실행 결과 출력
 "$BIN" --page jin-desk.html --snapshot /tmp/desk.png 6                                             # 6초 뒤 화면 저장
 "$BIN" --mailcal-test                                                                              # 메일 → 일정 규칙 미리보기 (캘린더에 넣지 않음)
+"$BIN" --mailcal-test <메일ID>                                                                     # 메일 한 통만 (첨부 .ics 초대장 확인 등)
 ```
+
+`.ics` 파서 시험: `mkdir -p /tmp/ipt && cp tools/ics-parse-test.swift /tmp/ipt/main.swift && swiftc ICSParse.swift /tmp/ipt/main.swift -o /tmp/ics-test && /tmp/ics-test`
 
 `JINDESK_HOME=<폴더>`를 붙이면 설정·토큰 폴더를 따로 써서 격리된 상태로 점검할 수 있습니다.
 
@@ -122,7 +125,7 @@ BIN="$HOME/Applications/JinDesk.app/Contents/MacOS/JinDesk"
 
 - 화면 글자는 한국어만 지원합니다.
 - 기본 캘린더만 읽습니다.
-- 메일 → 일정은 규칙 기반이라 형식이 다른 메일은 놓칠 수 있고, 첨부 파일로만 온 `.ics`는 아직 읽지 못합니다.
+- 메일 → 일정은 규칙 기반이라 형식이 다른 메일은 놓칠 수 있습니다. 첨부 파일로 온 `.ics` 초대장은 Gmail에서만 읽고, Daum 메일의 초대장은 아직 읽지 못합니다. 이미 넣은 초대 일정의 시간 변경은 따라가지 않습니다.
 - 공증(notarization)을 받지 않았으므로 소스를 받아 직접 빌드해서 쓰는 방식입니다.
 
 ## 라이선스
